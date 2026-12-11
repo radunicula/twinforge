@@ -3765,6 +3765,91 @@ private slots:
             QVERIFY2(rootObj->findChild<QObject *>(QLatin1String(objName)) != nullptr, objName);
         }
     }
+
+    void contextMenuHoverHighlightAndSubmenuCascade()
+    {
+        QTemporaryDir workDir;
+        QTemporaryDir cfg;
+        const QString sampleFile = workDir.filePath(QStringLiteral("sample.txt"));
+        writeFile(sampleFile, "hover test\n");
+
+        Theme theme(cfg.path());
+        Translator translator(cfg.filePath("language"), cfg.path());
+        Backend backend(cfg.filePath("bookmarks.json"));
+        backend.leftPanel()->setPath(workDir.path());
+
+        QQmlApplicationEngine engine;
+        QList<QQmlError> qmlWarnings;
+        QObject::connect(&engine, &QQmlApplicationEngine::warnings, &engine,
+                         [&qmlWarnings](const QList<QQmlError> &warnings) {
+                             qmlWarnings.append(warnings);
+                         });
+        engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider());
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("i18n", &translator);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QVERIFY2(qmlWarnings.isEmpty(),
+                 qPrintable(qmlWarnings.isEmpty() ? QString() : qmlWarnings.first().toString()));
+
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(win != nullptr);
+        win->show();
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+
+        QObject *fileContextMenu = win->findChild<QObject *>(QStringLiteral("fileContextMenu"));
+        QObject *openWithSubMenu = win->findChild<QObject *>(QStringLiteral("openWithSubMenu"));
+        QVERIFY(fileContextMenu != nullptr);
+        QVERIFY(openWithSubMenu != nullptr);
+        QCOMPARE(fileContextMenu->property("cascade").toBool(), true);
+
+        fileContextMenu->setProperty("targetIndex", 1);
+        fileContextMenu->setProperty("targetPath", sampleFile);
+        fileContextMenu->setProperty("isTargetDir", false);
+        QVERIFY(QMetaObject::invokeMethod(fileContextMenu, "open"));
+        QTRY_COMPARE_WITH_TIMEOUT(fileContextMenu->property("opened").toBool(), true, 1500);
+
+        QQuickItem *openWithItem = nullptr;
+        QQuickItem *otherItem = nullptr;
+        const int count = fileContextMenu->property("count").toInt();
+        QVERIFY(count >= 5);
+        for (int i = 0; i < count; ++i) {
+            QQuickItem *it = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(fileContextMenu, "itemAt",
+                                              Q_RETURN_ARG(QQuickItem *, it),
+                                              Q_ARG(int, i)));
+            if (!it || !it->isVisible() || it->height() <= 0)
+                continue;
+            QObject *sub = it->property("subMenu").value<QObject *>();
+            if (sub == openWithSubMenu) {
+                openWithItem = it;
+            } else if (!otherItem && sub == nullptr && it->objectName() == QLatin1String("ctxPackArchive")) {
+                otherItem = it;
+            }
+        }
+        QVERIFY(openWithItem != nullptr);
+        QVERIFY(otherItem != nullptr);
+
+        // Hover over "Open With": verify highlight/isActive and automatic cascading submenu open
+        const QPoint openWithPos = openWithItem->mapToScene(
+            QPointF(openWithItem->width() * 0.5, openWithItem->height() * 0.5)).toPoint();
+        QTest::mouseMove(win, openWithPos);
+        QTRY_COMPARE_WITH_TIMEOUT(openWithItem->property("hovered").toBool(), true, 1000);
+        QCOMPARE(openWithItem->property("isActive").toBool(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(openWithSubMenu->property("visible").toBool(), true, 1500);
+
+        // Move hover to another non-submenu item: highlight moves and submenu closes automatically
+        const QPoint otherPos = otherItem->mapToScene(
+            QPointF(otherItem->width() * 0.5, otherItem->height() * 0.5)).toPoint();
+        QTest::mouseMove(win, otherPos);
+        QTRY_COMPARE_WITH_TIMEOUT(otherItem->property("hovered").toBool(), true, 1000);
+        QCOMPARE(otherItem->property("isActive").toBool(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(openWithSubMenu->property("visible").toBool(), false, 1500);
+
+        QVERIFY(QMetaObject::invokeMethod(fileContextMenu, "close"));
+    }
 };
 
 QTEST_MAIN(TwinForgeTests)

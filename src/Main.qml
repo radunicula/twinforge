@@ -706,12 +706,14 @@ ApplicationWindow {
     // Sleek themed popup dropdown menu.
     component AppMenu : Menu {
         id: menuRoot
-        topPadding: 5
-        bottomPadding: 5
-        leftPadding: 4
-        rightPadding: 4
+        topPadding: 6
+        bottomPadding: 6
+        leftPadding: 5
+        rightPadding: 5
         modal: false
         dim: false
+        cascade: true
+        overlap: 2
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         delegate: AppMenuItem {}
 
@@ -742,23 +744,30 @@ ApplicationWindow {
         }
     }
 
-    // Sleek styled MenuItem with checkmark support, label, and right-aligned shortcut badge.
+    // Sleek styled MenuItem with hover highlight bar, checkmark support, label, and shortcut badge.
     component AppMenuItem : MenuItem {
         id: miRoot
         property string shortcutHint: ""
+        readonly property bool isActive: miRoot.enabled
+            && (miRoot.highlighted || miRoot.hovered || (miRoot.subMenu !== null && miRoot.subMenu.visible))
 
+        hoverEnabled: true
         implicitWidth: 310
-        implicitHeight: visible ? 28 : 0
-        height: visible ? 28 : 0
-        leftPadding: 10
+        implicitHeight: visible ? 30 : 0
+        height: visible ? 30 : 0
+        leftPadding: 12
         rightPadding: 10
         topPadding: 0
         bottomPadding: 0
         indicator: null
         arrow: Item {}
 
+        HoverHandler {
+            cursorShape: miRoot.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        }
+
         contentItem: RowLayout {
-            implicitWidth: 290
+            implicitWidth: 288
             spacing: 8
 
             // Indicator column: shows checkmark when checked, empty 14px spacer if checkable
@@ -780,42 +789,68 @@ ApplicationWindow {
             Text {
                 text: miRoot.text
                 font.pixelSize: 12
-                font.weight: miRoot.highlighted ? Font.Medium : Font.Normal
-                color: !miRoot.enabled ? p.textDisabled : (miRoot.highlighted ? p.textPrimary : p.textSecondary)
+                font.weight: miRoot.isActive ? Font.DemiBold : Font.Normal
+                color: !miRoot.enabled ? p.textDisabled : (miRoot.isActive ? p.textPrimary : p.textSecondary)
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
             }
 
-            Text {
+            Rectangle {
                 visible: miRoot.shortcutHint.length > 0
-                text: miRoot.shortcutHint
-                font.pixelSize: 11
-                font.family: "monospace"
-                color: !miRoot.enabled ? p.textDisabled : (miRoot.highlighted ? p.accent : p.textMuted)
-                verticalAlignment: Text.AlignVCenter
+                Layout.preferredWidth: shortcutHintLabel.implicitWidth + 10
+                Layout.preferredHeight: 18
+                radius: 4
+                color: miRoot.isActive ? Qt.alpha(p.accent, win.isDark ? 0.18 : 0.14) : "transparent"
+                border.width: miRoot.isActive ? 1 : 0
+                border.color: Qt.alpha(p.accent, 0.35)
+
+                Text {
+                    id: shortcutHintLabel
+                    anchors.centerIn: parent
+                    text: miRoot.shortcutHint
+                    font.pixelSize: 10
+                    font.family: "monospace"
+                    color: !miRoot.enabled ? p.textDisabled : (miRoot.isActive ? p.accent : p.textMuted)
+                }
             }
 
             Text {
                 visible: miRoot.subMenu !== null
                 text: "▸"
-                font.pixelSize: 11
-                color: !miRoot.enabled ? p.textDisabled : (miRoot.highlighted ? p.accent : p.textMuted)
+                font.pixelSize: 12
+                font.bold: miRoot.isActive
+                color: !miRoot.enabled ? p.textDisabled : (miRoot.isActive ? p.accent : p.textMuted)
+                Layout.rightMargin: miRoot.isActive ? -2 : 0
                 verticalAlignment: Text.AlignVCenter
             }
         }
 
         background: Rectangle {
             implicitWidth: 310
-            implicitHeight: 28
+            implicitHeight: 30
             radius: win.smallRadius
             color: {
                 if (!miRoot.enabled) return "transparent";
-                if (miRoot.highlighted) return Qt.alpha(p.accent, win.isDark ? 0.2 : 0.14);
+                if (miRoot.down) return Qt.alpha(p.accent, win.isDark ? 0.34 : 0.24);
+                if (miRoot.isActive) return Qt.alpha(p.accent, win.isDark ? 0.24 : 0.16);
                 return "transparent";
             }
-            border.width: miRoot.highlighted && miRoot.enabled ? 1 : 0
-            border.color: Qt.alpha(p.accent, 0.45)
+            Behavior on color { ColorAnimation { duration: 85 } }
+            border.width: miRoot.isActive ? 1 : 0
+            border.color: Qt.alpha(p.accent, win.isDark ? 0.55 : 0.45)
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.leftMargin: 3
+                anchors.verticalCenter: parent.verticalCenter
+                width: 3
+                height: 16
+                radius: 1.5
+                color: p.accent
+                opacity: miRoot.isActive ? 1.0 : 0.0
+                Behavior on opacity { NumberAnimation { duration: 90 } }
+            }
         }
     }
 
@@ -1869,6 +1904,7 @@ ApplicationWindow {
         // Item Right-Click Context Menu (for files and folders)
         AppMenu {
             id: fileContextMenu
+            objectName: "fileContextMenu"
             modal: true
             dim: false
             closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -1923,6 +1959,7 @@ ApplicationWindow {
             // 1b. Open With Submenu (XDG MIME compatible applications)
             AppMenu {
                 id: openWithSubMenu
+                objectName: "openWithSubMenu"
                 title: qsTr("Open With")
                 cascade: true
 
@@ -1956,6 +1993,7 @@ ApplicationWindow {
             // 1c. Custom Actions Submenu
             AppMenu {
                 id: customActionsSubMenu
+                objectName: "customActionsSubMenu"
                 title: qsTr("Custom Actions")
                 cascade: true
 
