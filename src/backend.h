@@ -332,6 +332,7 @@ public:
     Q_INVOKABLE bool deleteMultiRenamePreset(const QString &name);
 
     Q_INVOKABLE bool isArchive(const QString &path) const;
+    Q_INVOKABLE QString archiveBaseName(const QString &archivePath) const;
     Q_INVOKABLE bool packArchive(const QStringList &sourcePaths, const QString &archivePath);
     Q_INVOKABLE bool extractArchive(const QString &archivePath, const QString &targetDir);
     Q_INVOKABLE bool extractArchiveItems(const QString &archivePath, const QStringList &sourcePaths, const QString &targetDir);

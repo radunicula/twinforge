@@ -149,6 +149,9 @@ ApplicationWindow {
     property bool multiRenameOpen: false
     property var multiRenamePreviewList: []
     property bool packArchiveOpen: false
+    property string packArchiveFormat: ".zip"
+    property bool packArchiveToCurrentDir: false
+    property string packArchiveBaseName: "archive"
     property bool bookmarksOpen: false
     property bool commandOutputOpen: false
     property string commandOutputText: ""
@@ -1872,12 +1875,16 @@ ApplicationWindow {
             property int targetIndex: -1
             property string targetPath: ""
             property bool isTargetDir: false
+            property bool isTargetArchive: false
+            property string targetArchiveBaseName: ""
             property var contextApps: []
             property var contextCustomActions: []
 
             onAboutToShow: {
                 contextApps = targetPath ? backend.getApplicationsForFile(targetPath) : [];
                 contextCustomActions = targetPath ? backend.getCustomActionsForFile(targetPath) : [];
+                isTargetArchive = (targetPath.length > 0 && !isTargetDir && !panelModel.isArchiveView && !panelModel.isTrashView && backend.isArchive(targetPath));
+                targetArchiveBaseName = isTargetArchive ? backend.archiveBaseName(targetPath) : "";
             }
 
             // 1. Open / View
@@ -2059,6 +2066,56 @@ ApplicationWindow {
                 text: qsTr("Delete...")
                 shortcutHint: "F8"
                 onTriggered: win.triggerF8Delete()
+            }
+
+            AppMenuSeparator {
+                visible: !panelModel.isTrashView
+            }
+
+            AppMenuItem {
+                objectName: "ctxExtractHere"
+                visible: fileContextMenu.isTargetArchive
+                text: qsTr("Extract Here")
+                onTriggered: win.triggerExtractHere(fileContextMenu.targetPath)
+            }
+
+            AppMenuItem {
+                objectName: "ctxExtractToSubfolder"
+                visible: fileContextMenu.isTargetArchive
+                text: qsTr("Extract to \"%1/\"").arg(fileContextMenu.targetArchiveBaseName)
+                onTriggered: win.triggerExtractToSubfolder(fileContextMenu.targetPath)
+            }
+
+            AppMenuItem {
+                objectName: "ctxExtractToOpposite"
+                visible: fileContextMenu.isTargetArchive
+                text: qsTr("Extract to Opposite Panel")
+                shortcutHint: win.shortcuts.extractArchive
+                onTriggered: win.triggerExtractArchive(fileContextMenu.targetPath)
+            }
+
+            AppMenuItem {
+                objectName: "ctxBrowseArchive"
+                visible: fileContextMenu.isTargetArchive
+                text: qsTr("Browse Archive")
+                shortcutHint: "Enter"
+                onTriggered: backend.openItem(fileContextMenu.targetPath)
+            }
+
+            AppMenuItem {
+                objectName: "ctxPackArchive"
+                visible: !panelModel.isArchiveView && !panelModel.isTrashView
+                text: qsTr("Compress / Pack to Archive...")
+                shortcutHint: win.shortcuts.packArchive
+                onTriggered: win.triggerPackArchive(true)
+            }
+
+            AppMenuItem {
+                objectName: "ctxExtractSelectedFromArchive"
+                visible: panelModel.isArchiveView
+                text: qsTr("Extract Selected to Opposite Panel")
+                shortcutHint: "F5"
+                onTriggered: win.triggerF5Copy()
             }
 
             AppMenuSeparator {}
@@ -4885,24 +4942,110 @@ ApplicationWindow {
         mrMaskField.forceFieldFocus();
     }
 
-    function triggerPackArchive() {
+    function joinDirPath(dirPath, name) {
+        return dirPath.endsWith("/") ? (dirPath + name) : (dirPath + "/" + name);
+    }
+
+    function stripArchiveExt(fileName) {
+        var lower = fileName.toLowerCase();
+        var exts = [".tar.gz", ".tar.zst", ".tar.xz", ".tar.bz2", ".tgz", ".tzst", ".txz", ".tbz2", ".zip", ".7z", ".tar"];
+        for (var i = 0; i < exts.length; ++i) {
+            if (lower.endsWith(exts[i]))
+                return fileName.slice(0, fileName.length - exts[i].length);
+        }
+        return fileName;
+    }
+
+    function updatePackFieldFormat(ext) {
+        win.packArchiveFormat = ext;
+        var raw = packArchiveField.text.trim();
+        if (raw.length === 0) {
+            raw = joinDirPath(win.packArchiveToCurrentDir ? currentModel().path : targetModel().path,
+                              win.packArchiveBaseName + ".zip");
+        }
+        var slash = raw.lastIndexOf("/");
+        var dirPart = slash >= 0 ? raw.slice(0, slash) : "";
+        var filePart = slash >= 0 ? raw.slice(slash + 1) : raw;
+        var base = stripArchiveExt(filePart);
+        if (base.length === 0)
+            base = win.packArchiveBaseName;
+        packArchiveField.text = (dirPart.length > 0 ? joinDirPath(dirPart, base + ext) : (base + ext));
+    }
+
+    function updatePackFieldDestination(useCurrentDir) {
+        var curDir = currentModel().path;
+        var tgtModel = targetModel();
+        var oppositeValid = tgtModel && !tgtModel.isArchiveView && !tgtModel.isTrashView;
+        if (!useCurrentDir && !oppositeValid) {
+            backend.showStatus(qsTr("Opposite panel is not a writable folder."));
+            return;
+        }
+        win.packArchiveToCurrentDir = useCurrentDir;
+        var destDir = useCurrentDir ? curDir : tgtModel.path;
+        var raw = packArchiveField.text.trim();
+        var slash = raw.lastIndexOf("/");
+        var filePart = slash >= 0 ? raw.slice(slash + 1) : raw;
+        if (filePart.length === 0)
+            filePart = win.packArchiveBaseName + win.packArchiveFormat;
+        packArchiveField.text = joinDirPath(destDir, filePart);
+    }
+
+    function triggerPackArchive(preferCurrentDir) {
         var paths = getSelectedOrCurrentPaths();
         if (paths.length === 0) {
             backend.showStatus(qsTr("Select files to pack (Alt+F5)."));
             return;
         }
+        if (currentModel().isArchiveView || currentModel().isTrashView) {
+            backend.showStatus(qsTr("Switch to a local folder to pack files."));
+            return;
+        }
         var baseName = paths.length === 1 ? currentModel().itemName(currentListView().currentIndex) : "archive";
-        packArchiveField.text = targetModel().path + "/" + baseName + ".zip";
+        if (!baseName || baseName === "..")
+            baseName = "archive";
+        var tgt = targetModel();
+        var oppositeValid = tgt && !tgt.isArchiveView && !tgt.isTrashView;
+        var useCurrent = !!preferCurrentDir || !oppositeValid;
+        var destDir = useCurrent ? currentModel().path : tgt.path;
+        win.packArchiveBaseName = baseName;
+        win.packArchiveFormat = ".zip";
+        win.packArchiveToCurrentDir = useCurrent;
+        packArchiveField.text = joinDirPath(destDir, baseName + win.packArchiveFormat);
         packArchiveOpen = true;
         packArchiveField.forceFieldFocus();
     }
 
-    function triggerExtractArchive() {
-        var p = currentHighlightedPath();
-        if (p.length > 0 && backend.isArchive(p))
-            backend.extractArchiveAsync(p, targetModel().path);
-        else
+    function triggerExtractArchive(overridePath) {
+        var p = (overridePath && overridePath.length > 0) ? overridePath : currentHighlightedPath();
+        if (p.length === 0 || !backend.isArchive(p)) {
             backend.showStatus(qsTr("Highlight an archive (.zip, .tar.gz, .7z) to extract (Alt+F9)."));
+            return;
+        }
+        var tgt = targetModel();
+        if (!tgt || tgt.isArchiveView || tgt.isTrashView) {
+            backend.showStatus(qsTr("Opposite panel is not a writable folder."));
+            return;
+        }
+        backend.extractArchiveAsync(p, tgt.path);
+    }
+
+    function triggerExtractHere(overridePath) {
+        var p = (overridePath && overridePath.length > 0) ? overridePath : currentHighlightedPath();
+        if (p.length === 0 || !backend.isArchive(p) || currentModel().isArchiveView || currentModel().isTrashView) {
+            backend.showStatus(qsTr("Highlight an archive (.zip, .tar.gz, .7z) to extract (Alt+F9)."));
+            return;
+        }
+        backend.extractArchiveAsync(p, currentModel().path);
+    }
+
+    function triggerExtractToSubfolder(overridePath) {
+        var p = (overridePath && overridePath.length > 0) ? overridePath : currentHighlightedPath();
+        if (p.length === 0 || !backend.isArchive(p) || currentModel().isArchiveView || currentModel().isTrashView) {
+            backend.showStatus(qsTr("Highlight an archive (.zip, .tar.gz, .7z) to extract (Alt+F9)."));
+            return;
+        }
+        var folderName = backend.archiveBaseName(p);
+        backend.extractArchiveAsync(p, joinDirPath(currentModel().path, folderName));
     }
 
     function insertIntoCmdBar(fullPath) {
@@ -5257,8 +5400,10 @@ ApplicationWindow {
             { id: "symlink", title: qsTr("Create Symbolic Link..."), category: qsTr("Files"), shortcut: win.shortcuts.symlink, run: function() { triggerSymlink(); } },
             { id: "mkdir", title: qsTr("Create New Folder..."), category: qsTr("Files"), shortcut: win.shortcuts.newFolder, run: function() { triggerF7NewFolder(); } },
             { id: "delete", title: qsTr("Delete Selected Item(s)"), category: qsTr("Files"), shortcut: win.shortcuts.deleteItem, run: function() { triggerF8Delete(); } },
-            { id: "pack", title: qsTr("Pack Selected to Archive..."), category: qsTr("Archives"), shortcut: win.shortcuts.packArchive, run: function() { triggerPackArchive(); } },
+            { id: "pack", title: qsTr("Pack Selected to Archive..."), category: qsTr("Archives"), shortcut: win.shortcuts.packArchive, run: function() { triggerPackArchive(false); } },
             { id: "extract", title: qsTr("Extract Archive"), category: qsTr("Archives"), shortcut: win.shortcuts.extractArchive, run: function() { triggerExtractArchive(); } },
+            { id: "extract_here", title: qsTr("Extract Archive Here"), category: qsTr("Archives"), shortcut: "", run: function() { triggerExtractHere(); } },
+            { id: "extract_subfolder", title: qsTr("Extract Archive to Subfolder"), category: qsTr("Archives"), shortcut: "", run: function() { triggerExtractToSubfolder(); } },
             { id: "properties", title: qsTr("Item Properties & Permissions"), category: qsTr("Files"), shortcut: win.shortcuts.properties, run: function() { triggerProperties(); } },
             { id: "selectAll", title: qsTr("Select All Items"), category: qsTr("Selection"), shortcut: win.shortcuts.selectAll, run: function() { currentModel().selectAll(); } },
             { id: "deselectAll", title: qsTr("Deselect All Items"), category: qsTr("Selection"), shortcut: win.shortcuts.deselectAll, run: function() { currentModel().deselectAll(); } },
@@ -5708,10 +5853,18 @@ ApplicationWindow {
                                 AppMenuItem {
                                     text: qsTr("Pack Archive...")
                                     shortcutHint: win.shortcuts.packArchive
-                                    onTriggered: triggerPackArchive()
+                                    onTriggered: triggerPackArchive(false)
                                 }
                                 AppMenuItem {
-                                    text: qsTr("Extract Archive...")
+                                    text: qsTr("Extract Here")
+                                    onTriggered: triggerExtractHere()
+                                }
+                                AppMenuItem {
+                                    text: qsTr("Extract to Subfolder")
+                                    onTriggered: triggerExtractToSubfolder()
+                                }
+                                AppMenuItem {
+                                    text: qsTr("Extract to Opposite Panel...")
                                     shortcutHint: win.shortcuts.extractArchive
                                     onTriggered: triggerExtractArchive()
                                 }
@@ -8658,9 +8811,44 @@ ApplicationWindow {
         ColumnLayout {
             spacing: 10
             Text {
-                text: qsTr("Create archive (.zip, .tar.gz, .tar.xz) from %1 item(s):").arg(getSelectedOrCurrentPaths().length)
+                text: qsTr("Create archive (.zip, .tar.gz, .tar.zst, .tar.xz, .7z) from %1 item(s):").arg(getSelectedOrCurrentPaths().length)
                 color: p.textSecondary
                 font.pixelSize: 13
+            }
+            RowLayout {
+                spacing: 6
+                Text {
+                    text: qsTr("Format:")
+                    color: p.textMuted
+                    font.pixelSize: 12
+                }
+                Repeater {
+                    model: [".zip", ".tar.gz", ".tar.zst", ".tar.xz", ".7z"]
+                    delegate: FilterPill {
+                        required property string modelData
+                        label: modelData
+                        active: win.packArchiveFormat === modelData
+                        onClicked: win.updatePackFieldFormat(modelData)
+                    }
+                }
+            }
+            RowLayout {
+                spacing: 6
+                Text {
+                    text: qsTr("Destination:")
+                    color: p.textMuted
+                    font.pixelSize: 12
+                }
+                FilterPill {
+                    label: qsTr("Current Folder")
+                    active: win.packArchiveToCurrentDir
+                    onClicked: win.updatePackFieldDestination(true)
+                }
+                FilterPill {
+                    label: qsTr("Opposite Panel")
+                    active: !win.packArchiveToCurrentDir
+                    onClicked: win.updatePackFieldDestination(false)
+                }
             }
             CompactField {
                 id: packArchiveField

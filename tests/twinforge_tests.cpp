@@ -3676,6 +3676,95 @@ private slots:
         QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
         QVERIFY(backend.searchResultItems().isEmpty());
     }
+
+    void archiveContextMenuAndFormatPacking()
+    {
+        QTemporaryDir src;
+        QTemporaryDir outDir;
+        QTemporaryDir cfg;
+        QVERIFY(QDir(src.path()).mkpath(QStringLiteral("folder/inner")));
+        writeFile(src.filePath(QStringLiteral("alpha.txt")), "alpha payload\n");
+        writeFile(src.filePath(QStringLiteral("folder/inner/beta.txt")), "beta payload\n");
+
+        Theme theme(cfg.path());
+        Translator translator(cfg.filePath("language"), cfg.path());
+        Backend backend(cfg.filePath("bookmarks.json"));
+
+        // 1. archiveBaseName strips compound & single archive extensions cleanly
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/archive.tar.gz")), QStringLiteral("archive"));
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/backup.tar.zst")), QStringLiteral("backup"));
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/src.tar.xz")), QStringLiteral("src"));
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/data.tar.bz2")), QStringLiteral("data"));
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/bundle.tgz")), QStringLiteral("bundle"));
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/docs.zip")), QStringLiteral("docs"));
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/pack.7z")), QStringLiteral("pack"));
+        QCOMPARE(backend.archiveBaseName(QStringLiteral("/tmp/plain.tar")), QStringLiteral("plain"));
+
+        // 2. Pack .zip and .tar.gz asynchronously, then extract into a subfolder
+        const QStringList sources = {src.filePath(QStringLiteral("alpha.txt")),
+                                     src.filePath(QStringLiteral("folder"))};
+        const QString zipOut = outDir.filePath(QStringLiteral("my_bundle.zip"));
+        {
+            QSignalSpy finSpy(&backend, &Backend::archiveOperationFinished);
+            backend.packArchiveAsync(sources, zipOut);
+            QTRY_COMPARE_WITH_TIMEOUT(finSpy.count(), 1, 10000);
+            QCOMPARE(finSpy.first().at(0).toBool(), true);
+            QVERIFY(QFileInfo::exists(zipOut));
+        }
+
+        const QString tarGzOut = outDir.filePath(QStringLiteral("my_bundle.tar.gz"));
+        {
+            QSignalSpy finSpy(&backend, &Backend::archiveOperationFinished);
+            backend.packArchiveAsync(sources, tarGzOut);
+            QTRY_COMPARE_WITH_TIMEOUT(finSpy.count(), 1, 10000);
+            QCOMPARE(finSpy.first().at(0).toBool(), true);
+            QVERIFY(QFileInfo::exists(tarGzOut));
+        }
+
+        if (!QStandardPaths::findExecutable(QStringLiteral("7z")).isEmpty()
+            || !QStandardPaths::findExecutable(QStringLiteral("7za")).isEmpty()) {
+            const QString sevenZOut = outDir.filePath(QStringLiteral("my_bundle.7z"));
+            QSignalSpy finSpy(&backend, &Backend::archiveOperationFinished);
+            backend.packArchiveAsync(sources, sevenZOut);
+            QTRY_COMPARE_WITH_TIMEOUT(finSpy.count(), 1, 10000);
+            QCOMPARE(finSpy.first().at(0).toBool(), true);
+            QVERIFY(QFileInfo::exists(sevenZOut));
+        }
+
+        // Extract to archiveBaseName subfolder (Extract to "<name>/")
+        const QString subTarget = outDir.filePath(backend.archiveBaseName(tarGzOut));
+        {
+            QSignalSpy finSpy(&backend, &Backend::archiveOperationFinished);
+            backend.extractArchiveAsync(tarGzOut, subTarget);
+            QTRY_COMPARE_WITH_TIMEOUT(finSpy.count(), 1, 10000);
+            QCOMPARE(finSpy.first().at(0).toBool(), true);
+            QCOMPARE(readFile(subTarget + QStringLiteral("/alpha.txt")), QByteArray("alpha payload\n"));
+            QCOMPARE(readFile(subTarget + QStringLiteral("/folder/inner/beta.txt")), QByteArray("beta payload\n"));
+        }
+
+        // 3. QML loads with 0 warnings and context menu contains all archive actions
+        QQmlApplicationEngine engine;
+        QList<QQmlError> qmlWarnings;
+        QObject::connect(&engine, &QQmlApplicationEngine::warnings, &engine,
+                         [&qmlWarnings](const QList<QQmlError> &warnings) {
+                             qmlWarnings.append(warnings);
+                         });
+        engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider());
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("i18n", &translator);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QVERIFY2(qmlWarnings.isEmpty(),
+                 qPrintable(qmlWarnings.isEmpty() ? QString() : qmlWarnings.first().toString()));
+
+        QObject *rootObj = engine.rootObjects().first();
+        for (const char *objName : {"ctxExtractHere", "ctxExtractToSubfolder", "ctxExtractToOpposite",
+                                   "ctxBrowseArchive", "ctxPackArchive", "ctxExtractSelectedFromArchive"}) {
+            QVERIFY2(rootObj->findChild<QObject *>(QLatin1String(objName)) != nullptr, objName);
+        }
+    }
 };
 
 QTEST_MAIN(TwinForgeTests)

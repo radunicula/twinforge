@@ -4722,9 +4722,100 @@ bool Backend::deleteMultiRenamePreset(const QString &name)
     return false;
 }
 
+namespace {
+
+bool resolvePackArchiveCommand(const QString &outArchive,
+                               const QStringList &relativeNames,
+                               QString *programOut,
+                               QStringList *argsOut,
+                               QString *errorOut)
+{
+    if (outArchive.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
+        const QString zipBin = QStandardPaths::findExecutable(QStringLiteral("zip"));
+        if (!zipBin.isEmpty()) {
+            *programOut = zipBin;
+            *argsOut = {QStringLiteral("-r"), outArchive};
+            argsOut->append(relativeNames);
+            return true;
+        }
+        const QString bsdtar = QStandardPaths::findExecutable(QStringLiteral("bsdtar"));
+        if (!bsdtar.isEmpty()) {
+            *programOut = bsdtar;
+            *argsOut = {QStringLiteral("-a"), QStringLiteral("-cf"), outArchive};
+            argsOut->append(relativeNames);
+            return true;
+        }
+        *errorOut = Backend::tr("Missing zip or bsdtar tool.");
+        return false;
+    }
+
+    if (outArchive.endsWith(QLatin1String(".7z"), Qt::CaseInsensitive)) {
+        QString sevenZ = QStandardPaths::findExecutable(QStringLiteral("7z"));
+        if (sevenZ.isEmpty())
+            sevenZ = QStandardPaths::findExecutable(QStringLiteral("7za"));
+        if (!sevenZ.isEmpty()) {
+            *programOut = sevenZ;
+            *argsOut = {QStringLiteral("a"), QStringLiteral("-y"), outArchive};
+            argsOut->append(relativeNames);
+            return true;
+        }
+        const QString bsdtar = QStandardPaths::findExecutable(QStringLiteral("bsdtar"));
+        if (!bsdtar.isEmpty()) {
+            *programOut = bsdtar;
+            *argsOut = {QStringLiteral("-a"), QStringLiteral("-cf"), outArchive};
+            argsOut->append(relativeNames);
+            return true;
+        }
+        *errorOut = Backend::tr("Missing 7z or bsdtar tool.");
+        return false;
+    }
+
+    const QString tarBin = QStandardPaths::findExecutable(QStringLiteral("tar"));
+    if (!tarBin.isEmpty()) {
+        *programOut = tarBin;
+        *argsOut = {QStringLiteral("-caf"), outArchive};
+        argsOut->append(relativeNames);
+        return true;
+    }
+    const QString bsdtar = QStandardPaths::findExecutable(QStringLiteral("bsdtar"));
+    if (!bsdtar.isEmpty()) {
+        *programOut = bsdtar;
+        *argsOut = {QStringLiteral("-a"), QStringLiteral("-cf"), outArchive};
+        argsOut->append(relativeNames);
+        return true;
+    }
+    *errorOut = Backend::tr("Missing tar or bsdtar tool.");
+    return false;
+}
+
+} // namespace
+
 bool Backend::isArchive(const QString &path) const
 {
     return PanelModel::isArchiveFileName(path);
+}
+
+QString Backend::archiveBaseName(const QString &archivePath) const
+{
+    QString base = QFileInfo(archivePath).fileName().trimmed();
+    static const QStringList kArchiveExts = {
+        QStringLiteral(".tar.gz"), QStringLiteral(".tar.zst"),
+        QStringLiteral(".tar.xz"), QStringLiteral(".tar.bz2"),
+        QStringLiteral(".tgz"), QStringLiteral(".tzst"),
+        QStringLiteral(".txz"), QStringLiteral(".tbz2"),
+        QStringLiteral(".zip"), QStringLiteral(".7z"),
+        QStringLiteral(".tar")
+    };
+    const QString lower = base.toLower();
+    for (const QString &ext : kArchiveExts) {
+        if (lower.endsWith(ext)) {
+            base.chop(ext.size());
+            break;
+        }
+    }
+    if (base.isEmpty())
+        base = QFileInfo(archivePath).completeBaseName();
+    return base.isEmpty() ? QStringLiteral("extracted") : base;
 }
 
 bool Backend::packArchive(const QStringList &sourcePaths, const QString &archivePath)
@@ -4743,31 +4834,19 @@ bool Backend::packArchive(const QStringList &sourcePaths, const QString &archive
     if (QFileInfo(outArchive).isRelative()) {
         outArchive = QDir(targetModel()->path()).filePath(outArchive);
     }
+    QFileInfo(outArchive).absoluteDir().mkpath(QStringLiteral("."));
+
+    QString program;
+    QStringList args;
+    QString errMsg;
+    if (!resolvePackArchiveCommand(outArchive, relativeNames, &program, &args, &errMsg)) {
+        showStatus(errMsg);
+        return false;
+    }
 
     QProcess proc;
     proc.setWorkingDirectory(workDir);
-
-    if (outArchive.endsWith(".zip", Qt::CaseInsensitive)) {
-        const QString bsdtar = QStandardPaths::findExecutable("bsdtar");
-        const QString zipBin = QStandardPaths::findExecutable("zip");
-        if (!zipBin.isEmpty()) {
-            QStringList args = {"-r", outArchive};
-            args.append(relativeNames);
-            proc.start(zipBin, args);
-        } else if (!bsdtar.isEmpty()) {
-            QStringList args = {"-a", "-cf", outArchive};
-            args.append(relativeNames);
-            proc.start(bsdtar, args);
-        } else {
-            showStatus(tr("Missing zip or bsdtar tool."));
-            return false;
-        }
-    } else {
-        // Default to tar -caf
-        QStringList args = {"-caf", outArchive};
-        args.append(relativeNames);
-        proc.start("tar", args);
-    }
+    proc.start(program, args);
 
     bool ok = proc.waitForFinished(30000) && proc.exitCode() == 0;
     m_leftPanel.refresh();
@@ -4839,30 +4918,15 @@ void Backend::packArchiveAsync(const QStringList &sourcePaths, const QString &ar
     QString outArchive = archivePath.trimmed();
     if (QFileInfo(outArchive).isRelative())
         outArchive = QDir(targetModel()->path()).filePath(outArchive);
+    QFileInfo(outArchive).absoluteDir().mkpath(QStringLiteral("."));
 
     QString program;
     QStringList args;
-    if (outArchive.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
-        const QString bsdtar = QStandardPaths::findExecutable(QStringLiteral("bsdtar"));
-        const QString zipBin = QStandardPaths::findExecutable(QStringLiteral("zip"));
-        if (!zipBin.isEmpty()) {
-            program = zipBin;
-            args = {QStringLiteral("-r"), outArchive};
-            args.append(relativeNames);
-        } else if (!bsdtar.isEmpty()) {
-            program = bsdtar;
-            args = {QStringLiteral("-a"), QStringLiteral("-cf"), outArchive};
-            args.append(relativeNames);
-        } else {
-            const QString msg = tr("Missing zip or bsdtar tool.");
-            showStatus(msg);
-            emit archiveOperationFinished(false, msg);
-            return;
-        }
-    } else {
-        program = QStringLiteral("tar");
-        args = {QStringLiteral("-caf"), outArchive};
-        args.append(relativeNames);
+    QString errMsg;
+    if (!resolvePackArchiveCommand(outArchive, relativeNames, &program, &args, &errMsg)) {
+        showStatus(errMsg);
+        emit archiveOperationFinished(false, errMsg);
+        return;
     }
 
     const quint64 gen = m_archiveOpGen.fetch_add(1, std::memory_order_relaxed) + 1;
